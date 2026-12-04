@@ -1,0 +1,94 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: devops-task
+spec:
+  replicas: 2
+  revisionHistoryLimit: 5          # what "kubectl rollout undo" can go back to
+  minReadySeconds: 5
+  progressDeadlineSeconds: 120
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1                  # start one new pod first...
+      maxUnavailable: 0            # ...never drop below the desired count
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: devops-task
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: devops-task
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: /metrics
+    spec:
+      serviceAccountName: devops-task
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: devops-task
+      containers:
+        - name: app
+          image: ghcr.io/sajedul5/devops-assessment-task:1.0.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: devops-task-config
+            - secretRef:
+                name: devops-task-secrets   # created out-of-band, see README
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 250m
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          startupProbe:                 # gives slow starts time without weakening liveness
+            httpGet: {path: /health, port: http}
+            periodSeconds: 2
+            failureThreshold: 15
+          readinessProbe:               # removes the pod from the Service quickly
+            httpGet: {path: /health, port: http}
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 2
+          livenessProbe:                # restarts only a pod that is really stuck
+            httpGet: {path: /health, port: http}
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+          lifecycle:
+            preStop:
+              # Keep serving while endpoints/ingress drop this pod, then SIGTERM.
+              # (sleep action: no shell needed in the distroless image)
+              sleep:
+                seconds: 5
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi
