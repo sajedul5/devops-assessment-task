@@ -1,0 +1,114 @@
+# On push to main: same gates as PRs -> multi-arch image -> GHCR -> staging
+# (automatic) -> production (manual approval via GitHub Environment).
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-main
+  cancel-in-progress: false   # never cancel a deploy half-way
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  build-push:
+    name: Build multi-arch image & push to GHCR
+    needs: ci
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write      # push to GHCR with GITHUB_TOKEN (no PAT)
+      id-token: write      # keyless cosign signing
+    outputs:
+      image: ${{ steps.meta.outputs.image }}
+      version: ${{ steps.meta.outputs.version }}
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Compute tags
+        id: meta
+        run: |
+          version=$(tr -d '[:space:]' < app/VERSION)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::app/VERSION is not semver: $version"; exit 1; }
+          short=${GITHUB_SHA::7}
+          tags="${IMAGE}:sha-${short},${IMAGE}:latest"
+          # Semver tags are immutable: only the first build of a version gets it.
+          if docker buildx imagetools inspect "${IMAGE}:${version}" >/dev/null 2>&1; then
+            echo "::warning::${IMAGE}:${version} already exists - bump app/VERSION for a new release. Pushing sha tag only."
+          else
+            tags="${tags},${IMAGE}:${version}"
+          fi
+          {
+            echo "version=${version}"
+            echo "tags=${tags}"
+            echo "image=${IMAGE}:sha-${short}"
+            echo "created=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          } >> "$GITHUB_OUTPUT"
+      - name: Build & push (linux/amd64, linux/arm64)
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: app
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          build-args: |
+            APP_VERSION=${{ steps.meta.outputs.version }}
+            VCS_REF=${{ github.sha }}
+            BUILD_DATE=${{ steps.meta.outputs.created }}
+          cache-from: type=gha,scope=release
+          cache-to: type=gha,scope=release,mode=max
+          provenance: mode=max   # SLSA provenance attestation
+          sbom: true             # SPDX SBOM attestation
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign image (keyless, Sigstore)
+        run: cosign sign --yes "${IMAGE}@${{ steps.build.outputs.digest }}"
+      - name: Summary
+        run: |
+          {
+            echo "### Image published"
+            echo "- Tags: \`${{ steps.meta.outputs.tags }}\`"
+            echo "- Digest: \`${{ steps.build.outputs.digest }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  deploy-staging:
+    name: Deploy to staging
+    needs: build-push
+    # Repo variable DEPLOY_ENABLED=true once the EC2 stack exists (see README).
+    if: vars.DEPLOY_ENABLED == 'true'
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment: staging
+      image: ${{ needs.build-push.outputs.image }}
+    permissions:
+      contents: read
+      id-token: write
+
+  deploy-production:
+    name: Deploy to production
+    needs: [build-push, deploy-staging]
+    if: vars.DEPLOY_ENABLED == 'true' && vars.PRODUCTION_ENABLED == 'true'
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment: production   # protected: required reviewer approves first
+      image: ${{ needs.build-push.outputs.image }}
+    permissions:
+      contents: read
+      id-token: write

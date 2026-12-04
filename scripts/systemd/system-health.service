@@ -1,0 +1,22 @@
+[Unit]
+Description=Host health check (CPU, memory, disk, load)
+Documentation=https://github.com/sajedul5/devops-assessment-task#step-6--linux-automation-script
+After=network-online.target
+
+[Service]
+Type=oneshot
+# Exit codes 1 (warning) and 2 (critical) are expected results, not unit failures.
+SuccessExitStatus=1 2
+EnvironmentFile=-/etc/default/system-health
+ExecStart=/usr/local/bin/system_health.sh --quiet --log-file /var/log/system_health/health_log.txt
+# Hardening: read-only system, only the log directory is writable.
+DynamicUser=yes
+LogsDirectory=system_health
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+Nice=10

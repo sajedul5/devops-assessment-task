@@ -1,0 +1,13 @@
+# Local cluster: 1 control plane + 2 workers so the 2 replicas spread out.
+# Traefik's NodePort 30080 is mapped to http://localhost:8088 on the host.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: devops-task
+nodes:
+  - role: control-plane
+    extraPortMappings:
+      - containerPort: 30080
+        hostPort: 8088
+        protocol: TCP
+  - role: worker
+  - role: worker

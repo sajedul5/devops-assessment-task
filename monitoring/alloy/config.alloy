@@ -1,0 +1,88 @@
+// Grafana Alloy: discover every container via the Docker API, tail its logs,
+// parse JSON for our app, and push to Loki.
+
+discovery.docker "containers" {
+  host             = "unix:///var/run/docker.sock"
+  refresh_interval = "15s"
+}
+
+// Turn Docker metadata into a small, fixed set of labels.
+discovery.relabel "containers" {
+  targets = discovery.docker.containers.targets
+
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/(.*)"
+    target_label  = "container"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "service"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_label_logging_format"]
+    target_label  = "log_format"
+  }
+}
+
+loki.source.docker "containers" {
+  host             = "unix:///var/run/docker.sock"
+  targets          = discovery.relabel.containers.output
+  relabel_rules    = discovery.relabel.containers.rules
+  forward_to       = [loki.process.containers.receiver]
+  refresh_interval = "15s"
+}
+
+loki.process "containers" {
+  // On first start Alloy reads old container logs; Loki rejects anything older
+  // than reject_old_samples_max_age, so drop it here instead of erroring.
+  stage.drop {
+    older_than          = "1h"
+    drop_counter_reason = "too_old"
+  }
+
+  // Only containers labelled logging.format=json (our app) are parsed.
+  stage.match {
+    selector = "{log_format=\"json\"}"
+
+    stage.json {
+      expressions = {
+        level       = "level",
+        path        = "path",
+        method      = "method",
+        status      = "status",
+        duration_ms = "duration_ms",
+        ts          = "ts",
+      }
+    }
+
+    // Low-cardinality value -> real label (5 possible values).
+    stage.labels {
+      values = { level = "" }
+    }
+
+    // High/unbounded-cardinality values -> structured metadata. Still
+    // filterable in Grafana ( | path="/" ) but they do not create new streams.
+    stage.structured_metadata {
+      values = { path = "", method = "", status = "" }
+    }
+
+    stage.timestamp {
+      source = "ts"
+      format = "RFC3339Nano"
+    }
+  }
+
+  // Helper label is not needed in Loki.
+  stage.label_drop {
+    values = ["log_format"]
+  }
+
+  forward_to = [loki.write.default.receiver]
+}
+
+loki.write "default" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

@@ -1,0 +1,76 @@
+# Reusable deploy: assume the environment's AWS role via OIDC, run the deploy
+# script on the EC2 instance through SSM, smoke test from outside, roll back
+# automatically if anything fails. Can also be run by hand to redeploy/rollback.
+name: Deploy
+
+on:
+  workflow_call:
+    inputs:
+      environment: {type: string, required: true}
+      image: {type: string, required: true}
+  workflow_dispatch:
+    inputs:
+      environment:
+        type: choice
+        options: [staging, production]
+        required: true
+      image:
+        description: "Full image ref, e.g. ghcr.io/sajedul5/devops-assessment-task:sha-abc1234 (or 'rollback')"
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  deploy:
+    name: ${{ inputs.environment }}
+    runs-on: ubuntu-24.04
+    environment:
+      name: ${{ inputs.environment }}
+      url: ${{ vars.APP_URL }}
+    concurrency:
+      group: deploy-${{ inputs.environment }}
+      cancel-in-progress: false
+    env:
+      INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
+      APP_URL: ${{ vars.APP_URL }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: AWS credentials (GitHub OIDC, no stored keys)
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: gha-${{ github.run_id }}
+      - name: Deploy via SSM (on-host health check + auto-rollback)
+        id: deploy
+        env:
+          IMAGE: ${{ inputs.image }}   # via env, never interpolated into the script
+        run: |
+          if [[ "$IMAGE" == "rollback" ]]; then
+            scripts/ci/ssm-run.sh "$INSTANCE_ID" "/usr/local/bin/deploy-app.sh --rollback"
+          else
+            [[ "$IMAGE" =~ ^ghcr\.io/[a-z0-9._/-]+(:[A-Za-z0-9._-]+|@sha256:[a-f0-9]{64})$ ]] \
+              || { echo "::error::invalid image reference: $IMAGE"; exit 2; }
+            scripts/ci/ssm-run.sh "$INSTANCE_ID" "/usr/local/bin/deploy-app.sh $IMAGE"
+          fi
+      - name: External smoke test (through the security group, like a user)
+        id: smoke
+        run: scripts/ci/smoke-test.sh "$APP_URL"
+      # If the on-host check failed, deploy-app.sh has already rolled back.
+      # This covers the case where the host thinks it is healthy but users cannot reach it.
+      - name: Roll back (external smoke test failed)
+        if: failure() && steps.smoke.outcome == 'failure'
+        run: scripts/ci/ssm-run.sh "$INSTANCE_ID" "/usr/local/bin/deploy-app.sh --rollback"
+      - name: Summary
+        if: always()
+        env:
+          IMAGE: ${{ inputs.image }}
+        run: |
+          {
+            echo "### ${{ inputs.environment }}: ${{ job.status }}"
+            echo "- Image: \`${IMAGE}\`"
+            echo "- URL: ${APP_URL}"
+          } >> "$GITHUB_STEP_SUMMARY"
