@@ -535,9 +535,16 @@ A **production-grade** version (2× t3.small across 2 AZs behind an ALB with TLS
 
 ## Use of AI tools
 
-Yes. I used **Claude Code (Anthropic)** as a pair-programmer for this task: it wrote first drafts of files, looked up current image and action versions, and reviewed configs. I reviewed every design decision and file, ran every component (tests, image build and Trivy scan, the compose stack, the kind rollout demo, the deploy/rollback script, Terraform plan/apply), fixed the issues found along the way, and can explain every part of the submission.
+Yes. I used **Claude Code** (Anthropic's AI coding agent) heavily on this task, and I want to be clear about how.
 
-Examples where the review mattered:
-- Moving from Debian 12 to Debian 13 distroless after Trivy flagged unfixable CRITICALs.
-- Finding that `set -e` is silently disabled inside a bash function called with `||` (a failed `docker pull` would have continued the deploy).
-- Discovering that recent cAdvisor needs the containerd socket to resolve container names.
+**What the AI did:** wrote most of the code, configuration and this README, based on the task PDF and my instructions. It also ran the local checks (tests, image build and Trivy scan, the compose stack, the kind rollout demo), looked up current image and action versions, and opened the pull requests.
+
+**What I did:** set the direction and constraints (simple design, everything through branches and PRs, AWS region and account), reviewed and merged every PR, and kept control of anything that changes real infrastructure. My local guard hooks block the AI from running `terraform apply`/`destroy` or deleting AWS resources, so I ran all of those myself and approved each plan first. I also checked that the AWS account was clean at the end.
+
+**Where the testing changed the result** (each one is in the git history):
+- Trivy found unfixable CRITICAL CVEs in the Debian 12 distroless image, so the base moved to Debian 13.
+- `set -e` is silently disabled inside a bash function called with `||`, so a failed `docker pull` would have continued the deploy. Fixed with explicit checks.
+- The first real deploy failed because GitHub now sends an immutable OIDC subject (`repo:owner@id/repo@id`). Fixed in the IAM trust policy (#9).
+- A manual test overlapped with a CI deploy and deleted its rollback target. Fixed with a host-level lock in `deploy-app.sh` (#10).
+
+I have gone through every part of the submission and can explain the design decisions and trade-offs in this README.
