@@ -244,7 +244,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "node_load1 / count(node_cpu_seconds_total{mode=\"idle\"})",
+          "expr": "node_load1 / scalar(count(node_cpu_seconds_total{mode=\"idle\"}))",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
@@ -501,7 +501,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (device) (rate(node_disk_read_bytes_total[$__rate_interval]))",
+          "expr": "sum by (device) (rate(node_disk_read_bytes_total{device=~\"(sd|vd|xvd|nvme).*\"}[$__rate_interval]))",
           "legendFormat": "read {{device}}",
           "datasource": {
             "type": "prometheus",
@@ -510,7 +510,7 @@
         },
         {
           "refId": "B",
-          "expr": "sum by (device) (rate(node_disk_written_bytes_total[$__rate_interval]))",
+          "expr": "sum by (device) (rate(node_disk_written_bytes_total{device=~\"(sd|vd|xvd|nvme).*\"}[$__rate_interval]))",
           "legendFormat": "write {{device}}",
           "datasource": {
             "type": "prometheus",
@@ -565,7 +565,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (device) (rate(node_network_receive_bytes_total{device!~\"lo|veth.*|br-.*|docker.*\"}[$__rate_interval]))",
+          "expr": "sum by (device) (rate(node_network_receive_bytes_total{device=~\"(eth|en|wl).*\"}[$__rate_interval]))",
           "legendFormat": "rx {{device}}",
           "datasource": {
             "type": "prometheus",
@@ -574,7 +574,7 @@
         },
         {
           "refId": "B",
-          "expr": "-sum by (device) (rate(node_network_transmit_bytes_total{device!~\"lo|veth.*|br-.*|docker.*\"}[$__rate_interval]))",
+          "expr": "-sum by (device) (rate(node_network_transmit_bytes_total{device=~\"(eth|en|wl).*\"}[$__rate_interval]))",
           "legendFormat": "tx {{device}}",
           "datasource": {
             "type": "prometheus",
