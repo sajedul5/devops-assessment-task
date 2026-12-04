@@ -1,0 +1,15 @@
+.env
+*.tfstate
+*.tfstate.*
+.terraform/
+*.tfplan
+crash.log
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+health_log.txt*
+k8s/secret.env
+.DS_Store
