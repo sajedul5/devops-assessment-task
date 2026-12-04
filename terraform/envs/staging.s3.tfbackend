@@ -1,0 +1,2 @@
+key    = "devops-task/staging/terraform.tfstate"
+region = "ap-southeast-1"
