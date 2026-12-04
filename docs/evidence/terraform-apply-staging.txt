@@ -33,6 +33,6 @@ Apply complete! Resources: 11 added, 0 changed, 0 destroyed.
 Outputs:
 
 app_url = "http://ec2-18-143-153-88.ap-southeast-1.compute.amazonaws.com"
-github_deploy_role_arn = "arn:aws:iam::919246573418:role/devops-task-staging-github-deploy"
+github_deploy_role_arn = "arn:aws:iam::<ACCOUNT_ID>:role/devops-task-staging-github-deploy"
 instance_id = "i-0adbfc4799d59d70f"
 log_group = "/devops-task/staging/app"

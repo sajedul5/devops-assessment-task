@@ -7,7 +7,7 @@ data.aws_ssm_parameter.al2023: Read complete after 1s [id=/aws/service/ami-amazo
 data.aws_vpc.default: Read complete after 1s [id=vpc-0071c22762512532c]
 data.aws_subnets.default: Reading...
 data.aws_subnets.default: Read complete after 0s [id=ap-southeast-1]
-data.aws_iam_openid_connect_provider.github: Read complete after 2s [id=arn:aws:iam::919246573418:oidc-provider/token.actions.githubusercontent.com]
+data.aws_iam_openid_connect_provider.github: Read complete after 2s [id=arn:aws:iam::<ACCOUNT_ID>:oidc-provider/token.actions.githubusercontent.com]
 data.aws_iam_policy_document.github_assume: Reading...
 data.aws_iam_policy_document.github_assume: Read complete after 0s [id=3681077887]
 
@@ -625,7 +625,7 @@ Terraform will perform the following actions:
                         }
                       + Effect    = "Allow"
                       + Principal = {
-                          + Federated = "arn:aws:iam::919246573418:oidc-provider/token.actions.githubusercontent.com"
+                          + Federated = "arn:aws:iam::<ACCOUNT_ID>:oidc-provider/token.actions.githubusercontent.com"
                         }
                     },
                 ]
