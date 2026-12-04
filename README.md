@@ -195,7 +195,7 @@ No long-lived secrets are needed. GHCR uses the built-in `GITHUB_TOKEN`, and AWS
 
 The IAM role trusts only the OIDC subject `repo:sajedul5@54474180/devops-assessment-task@1483066044:environment:<env>`. This is GitHub's *immutable* subject format, which pins the numeric owner and repo IDs. A fork, a job outside the environment, or a deleted-and-recreated repo with the same name cannot assume it.
 
-Evidence of runs: see [`docs/evidence/`](docs/evidence) and the repository's **Actions** tab.
+**Evidence:** [`docs/evidence/`](docs/evidence/README.md) has a successful [release → staging deploy](https://github.com/sajedul5/devops-assessment-task/actions/runs/47278310203), a manual [rollback run](https://github.com/sajedul5/devops-assessment-task/actions/runs/47278536531), an automatic rollback on the real instance, and CloudWatch logs.
 
 ---
 
@@ -236,7 +236,7 @@ terraform destroy -var-file=envs/staging.tfvars
 
 Useful on the instance (Session Manager: `aws ssm start-session --target <instance-id>`): `sudo deploy-app.sh --status`, `sudo deploy-app.sh --rollback`, `systemctl list-timers system-health.timer`, `tail /var/log/system_health/health_log.txt`.
 
-Plan/apply output and screenshots: [`docs/evidence/`](docs/evidence).
+Plan and apply output (staging applied; production planned only): [`docs/evidence/`](docs/evidence/README.md).
 
 ---
 

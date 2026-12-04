@@ -1,0 +1,12 @@
+$ deploy-app.sh devops-task:broken-demo   # image whose process exits 1 at start
+[deploy] 06:13:25 deploying devops-task:broken-demo (current: ghcr.io/sajedul5/devops-assessment-task:sha-1fd2daa)
+[deploy] 06:14:29 FAILED: devops-task:broken-demo did not become healthy, last logs:
+[deploy] 06:14:31 health check passed after 2 attempt(s)
+[deploy] 06:14:31 ROLLED BACK to ghcr.io/sajedul5/devops-assessment-task:sha-1fd2daa
+exit code: 1
+$ curl -s localhost/
+{"message":"Hello from DevOps Task!","status":"running","version":"1.0.0"}
+$ deploy-app.sh --status
+current:  ghcr.io/sajedul5/devops-assessment-task:sha-1fd2daa
+previous: ghcr.io/sajedul5/devops-assessment-task:1.0.0
+SSM status: Success
