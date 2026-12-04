@@ -1,0 +1,870 @@
+data.aws_iam_openid_connect_provider.github: Reading...
+data.aws_ssm_parameter.al2023: Reading...
+data.aws_vpc.default: Reading...
+data.aws_iam_policy_document.ec2_assume: Reading...
+data.aws_iam_policy_document.ec2_assume: Read complete after 0s [id=2851119427]
+data.aws_ssm_parameter.al2023: Read complete after 0s [id=/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64]
+data.aws_vpc.default: Read complete after 0s [id=vpc-0071c22762512532c]
+data.aws_subnets.default: Reading...
+data.aws_subnets.default: Read complete after 1s [id=ap-southeast-1]
+data.aws_iam_openid_connect_provider.github: Read complete after 1s [id=arn:aws:iam::919246573418:oidc-provider/token.actions.githubusercontent.com]
+data.aws_iam_policy_document.github_assume: Reading...
+data.aws_iam_policy_document.github_assume: Read complete after 0s [id=1602355573]
+
+Terraform used the selected providers to generate the following execution
+plan. Resource actions are indicated with the following symbols:
+  + create
+ <= read (data resources)
+
+Terraform will perform the following actions:
+
+  # data.aws_iam_policy_document.github_deploy will be read during apply
+  # (config refers to values not yet known)
+ <= data "aws_iam_policy_document" "github_deploy" {
+      + id            = (known after apply)
+      + json          = (known after apply)
+      + minified_json = (known after apply)
+
+      + statement {
+          + actions   = [
+              + "ssm:SendCommand",
+            ]
+          + resources = [
+              + "arn:aws:ssm:ap-southeast-1::document/AWS-RunShellScript",
+              + (known after apply),
+            ]
+          + sid       = "RunShellScriptOnThisInstanceOnly"
+        }
+      + statement {
+          + actions   = [
+              + "ssm:GetCommandInvocation",
+              + "ssm:ListCommandInvocations",
+            ]
+          + resources = [
+              + "*",
+            ]
+          + sid       = "ReadCommandResults"
+        }
+    }
+
+  # data.aws_iam_policy_document.logs will be read during apply
+  # (config refers to values not yet known)
+ <= data "aws_iam_policy_document" "logs" {
+      + id            = (known after apply)
+      + json          = (known after apply)
+      + minified_json = (known after apply)
+
+      + statement {
+          + actions   = [
+              + "logs:CreateLogStream",
+              + "logs:DescribeLogStreams",
+              + "logs:PutLogEvents",
+            ]
+          + resources = [
+              + (known after apply),
+            ]
+          + sid       = "WriteAppLogs"
+        }
+    }
+
+  # data.cloudinit_config.app will be read during apply
+  # (depends on a resource or a module with changes pending)
+ <= data "cloudinit_config" "app" {
+      + base64_encode = true
+      + boundary      = (known after apply)
+      + gzip          = true
+      + id            = (known after apply)
+      + rendered      = (known after apply)
+
+      + part {
+          + content      = <<-EOT
+                #!/bin/bash
+                # EC2 bootstrap (Amazon Linux 2023): Docker, deploy script, first app run,
+                # and the system_health.sh timer. Output: /var/log/cloud-init-output.log
+                set -euxo pipefail
+                
+                dnf install -y docker
+                systemctl enable --now docker
+                
+                install -d -m 0755 /etc/devops-task
+                
+                cat > /etc/devops-task/deploy.conf <<'EOF'
+                AWS_REGION=ap-southeast-1
+                LOG_GROUP=/devops-task/staging/app
+                EOF
+                
+                # Non-secret runtime config. Secrets would come from SSM Parameter Store /
+                # Secrets Manager at deploy time, never from user data.
+                cat > /etc/devops-task/app.env <<'EOF'
+                APP_ENV=staging
+                LOG_LEVEL=DEBUG
+                CHAOS_ENABLED=false
+                EOF
+                chmod 0600 /etc/devops-task/app.env
+                
+                cat > /usr/local/bin/deploy-app.sh <<'DEPLOY_EOF'
+                #!/usr/bin/env bash
+                #
+                # deploy-app.sh - run a new app image on this host, verify it, roll back on failure.
+                # Installed to /usr/local/bin by EC2 user data; invoked by GitHub Actions via SSM.
+                #
+                #   deploy-app.sh <image>      deploy <image>; auto-rollback if /health fails
+                #   deploy-app.sh --rollback   go back to the previously deployed image
+                #   deploy-app.sh --status     print current / previous image
+                #
+                # Exit codes: 0 deployed, 1 new image unhealthy (rolled back), 2 aborted/usage error.
+                
+                set -euo pipefail
+                
+                # Overridable only so the script can be tested locally (see README).
+                readonly STATE_DIR="${DEPLOY_STATE_DIR:-/etc/devops-task}"
+                readonly HOST_PORT="${DEPLOY_HOST_PORT:-80}"
+                readonly NAME="${DEPLOY_CONTAINER_NAME:-app}"
+                readonly HEALTH_URL="http://127.0.0.1:${HOST_PORT}/health"
+                readonly HEALTH_TRIES=30   # x 2s = 60s for the new container to become healthy
+                
+                # shellcheck source=/dev/null
+                source "${STATE_DIR}/deploy.conf"   # AWS_REGION, LOG_GROUP
+                
+                # Container logs -> CloudWatch Logs (group has a retention policy, see Terraform).
+                LOG_ARGS=(--log-driver awslogs
+                  --log-opt "awslogs-region=${AWS_REGION}"
+                  --log-opt "awslogs-group=${LOG_GROUP}"
+                  --log-opt "awslogs-stream=app-$(hostname)")
+                [[ "${LOG_GROUP}" == "local" ]] && LOG_ARGS=(--log-driver json-file)
+                
+                log() { echo "[deploy] $(date -u +%H:%M:%S) $*"; }
+                
+                current_image()  { cat "${STATE_DIR}/current-image"  2>/dev/null || true; }
+                previous_image() { cat "${STATE_DIR}/previous-image" 2>/dev/null || true; }
+                exists()         { docker container inspect "$1" >/dev/null 2>&1; }
+                
+                run_container() {
+                  docker run -d --name "${NAME}" \
+                    --restart unless-stopped \
+                    -p "${HOST_PORT}:8080" \
+                    --env-file "${STATE_DIR}/app.env" \
+                    --read-only --tmpfs /tmp \
+                    --cap-drop ALL --security-opt no-new-privileges:true \
+                    --memory 256m --cpus 0.5 \
+                    --stop-timeout 15 \
+                    "${LOG_ARGS[@]}" \
+                    "$1" >/dev/null
+                }
+                
+                wait_healthy() {
+                  local i
+                  for (( i = 1; i <= HEALTH_TRIES; i++ )); do
+                    if curl -fsS -m 2 "${HEALTH_URL}" >/dev/null 2>&1; then
+                      log "health check passed after ${i} attempt(s)"
+                      return 0
+                    fi
+                    sleep 2
+                  done
+                  return 1
+                }
+                
+                deploy() {
+                  local new=$1 old
+                  old=$(current_image)
+                  log "deploying ${new} (current: ${old:-none})"
+                  # Note: set -e does not apply inside a function called with "||", so every
+                  # step that must stop the deploy is checked explicitly.
+                  # Pull first: if the image is missing, abort without touching the live app.
+                  if ! docker pull --quiet "${new}" >/dev/null && ! docker image inspect "${new}" >/dev/null 2>&1; then
+                    log "ABORT: cannot pull ${new}; ${old:-nothing} keeps running"
+                    return 2
+                  fi
+                
+                  # Keep the old container (stopped) until the new one is proven healthy.
+                  docker rm -f "${NAME}-previous" >/dev/null 2>&1 || true
+                  if exists "${NAME}"; then
+                    docker rename "${NAME}" "${NAME}-previous" || { log "ABORT: rename failed"; return 2; }
+                    docker stop -t 15 "${NAME}-previous" >/dev/null   # SIGTERM -> graceful shutdown
+                  fi
+                
+                  if run_container "${new}" && wait_healthy; then
+                    docker rm -f "${NAME}-previous" >/dev/null 2>&1 || true
+                    [[ -n "${old}" && "${old}" != "${new}" ]] && echo "${old}" > "${STATE_DIR}/previous-image"
+                    echo "${new}" > "${STATE_DIR}/current-image"
+                    docker image prune -af --filter "until=168h" >/dev/null 2>&1 || true
+                    log "SUCCESS: ${new} is live"
+                    return 0
+                  fi
+                
+                  log "FAILED: ${new} did not become healthy, last logs:"
+                  docker logs --tail 30 "${NAME}" 2>&1 || true
+                  docker rm -f "${NAME}" >/dev/null 2>&1 || true
+                  if exists "${NAME}-previous"; then
+                    docker rename "${NAME}-previous" "${NAME}"
+                    docker start "${NAME}" >/dev/null
+                    if wait_healthy; then
+                      log "ROLLED BACK to ${old}"
+                    else
+                      log "ROLLBACK ALSO UNHEALTHY - manual action needed"
+                    fi
+                  else
+                    log "no previous container to roll back to"
+                  fi
+                  return 1
+                }
+                
+                case "${1:-}" in
+                  --rollback)
+                    prev=$(previous_image)
+                    [[ -n "${prev}" ]] || { log "no previous image recorded"; exit 2; }
+                    deploy "${prev}" || exit $? ;;
+                  --status)
+                    echo "current:  $(current_image)"
+                    echo "previous: $(previous_image)" ;;
+                  ""|-h|--help)
+                    sed -n '3,11p' "$0"; exit 2 ;;
+                  *)
+                    deploy "$1" || exit $? ;;
+                esac
+                
+                DEPLOY_EOF
+                chmod 0755 /usr/local/bin/deploy-app.sh
+                
+                # Host health check every 5 minutes (Step 6).
+                cat > /usr/local/bin/system_health.sh <<'HEALTH_EOF'
+                #!/usr/bin/env bash
+                #
+                # system_health.sh - collect basic Linux host health and flag problems.
+                #
+                # Collects CPU, memory, disk (all real filesystems), load average and the top
+                # 5 processes by memory. Appends a timestamped entry to a log file (rotated by
+                # size), prints [WARNING]/[CRITICAL] lines, and exits with a Nagios-style code
+                # so cron, systemd or a monitoring agent can act on it.
+                #
+                # Exit codes: 0 = healthy, 1 = warning, 2 = critical, 3 = usage/runtime error.
+                
+                set -euo pipefail
+                
+                readonly VERSION="1.0.0"
+                readonly EXIT_OK=0 EXIT_WARN=1 EXIT_CRIT=2 EXIT_ERR=3
+                
+                # ---- defaults (override with flags or environment) ----
+                CPU_WARN="${HEALTH_CPU_WARN:-90}"
+                MEM_WARN="${HEALTH_MEM_WARN:-85}"
+                DISK_WARN="${HEALTH_DISK_WARN:-80}"
+                CRIT="${HEALTH_CRIT:-95}"
+                LOG_FILE="${HEALTH_LOG_FILE:-./health_log.txt}"
+                MAX_LOG_BYTES="${HEALTH_MAX_LOG_BYTES:-1048576}"   # 1 MiB
+                KEEP_LOGS="${HEALTH_KEEP_LOGS:-5}"
+                SAMPLE_SECONDS="${HEALTH_SAMPLE_SECONDS:-1}"
+                JSON=false
+                QUIET=false
+                WEBHOOK_URL="${HEALTH_WEBHOOK_URL:-}"              # Slack or Discord incoming webhook
+                
+                usage() {
+                  cat <<USAGE
+                Usage: $(basename "$0") [options]
+                
+                Collect host health metrics, append them to a log file and report problems.
+                
+                Options:
+                  --cpu PCT          CPU usage warning threshold      (default: ${CPU_WARN})
+                  --mem PCT          Memory usage warning threshold   (default: ${MEM_WARN})
+                  --disk PCT         Disk usage warning threshold     (default: ${DISK_WARN})
+                  --crit PCT         Any metric at/above this is CRITICAL (default: ${CRIT})
+                  --json             Write the entry as JSON (stdout and log file)
+                  --log-file PATH    Log file to append to            (default: ${LOG_FILE})
+                  --max-size BYTES   Rotate the log when larger than this (default: ${MAX_LOG_BYTES})
+                  --keep N           Number of rotated logs to keep    (default: ${KEEP_LOGS})
+                  -q, --quiet        Do not print the report, only warnings
+                  -h, --help         Show this help
+                  -V, --version      Show version
+                
+                Environment:
+                  HEALTH_WEBHOOK_URL   If set, WARNING/CRITICAL results are posted to this
+                                       Slack/Discord incoming webhook.
+                  HEALTH_*             Every option above has a HEALTH_<NAME> variable.
+                
+                Exit codes: 0 healthy, 1 warning, 2 critical, 3 error.
+                
+                Example (cron, every 5 minutes):
+                  */5 * * * * /usr/local/bin/system_health.sh --quiet --log-file /var/log/system_health/health_log.txt
+                USAGE
+                }
+                
+                die() { echo "[ERROR] $*" >&2; exit "$EXIT_ERR"; }
+                
+                is_pct() { [[ "$1" =~ ^[0-9]+$ ]] && (( $1 >= 0 && $1 <= 100 )); }
+                is_int() { [[ "$1" =~ ^[0-9]+$ ]]; }
+                
+                parse_args() {
+                  while (( $# > 0 )); do
+                    case "$1" in
+                      --cpu)      [[ $# -ge 2 ]] || die "--cpu needs a value";      CPU_WARN="$2"; shift 2 ;;
+                      --mem)      [[ $# -ge 2 ]] || die "--mem needs a value";      MEM_WARN="$2"; shift 2 ;;
+                      --disk)     [[ $# -ge 2 ]] || die "--disk needs a value";     DISK_WARN="$2"; shift 2 ;;
+                      --crit)     [[ $# -ge 2 ]] || die "--crit needs a value";     CRIT="$2"; shift 2 ;;
+                      --log-file) [[ $# -ge 2 ]] || die "--log-file needs a value"; LOG_FILE="$2"; shift 2 ;;
+                      --max-size) [[ $# -ge 2 ]] || die "--max-size needs a value"; MAX_LOG_BYTES="$2"; shift 2 ;;
+                      --keep)     [[ $# -ge 2 ]] || die "--keep needs a value";     KEEP_LOGS="$2"; shift 2 ;;
+                      --json)     JSON=true; shift ;;
+                      -q|--quiet) QUIET=true; shift ;;
+                      -h|--help)  usage; exit "$EXIT_OK" ;;
+                      -V|--version) echo "$VERSION"; exit "$EXIT_OK" ;;
+                      *) usage >&2; die "unknown option: $1" ;;
+                    esac
+                  done
+                  local v
+                  for v in "$CPU_WARN" "$MEM_WARN" "$DISK_WARN" "$CRIT"; do
+                    is_pct "$v" || die "thresholds must be integers 0-100 (got '$v')"
+                  done
+                  is_int "$MAX_LOG_BYTES" || die "--max-size must be a number of bytes"
+                  if ! is_int "$KEEP_LOGS" || (( KEEP_LOGS < 1 )); then die "--keep must be >= 1"; fi
+                }
+                
+                require_linux() {
+                  [[ -r /proc/stat && -r /proc/meminfo && -r /proc/loadavg ]] \
+                    || die "this script needs Linux /proc (stat, meminfo, loadavg)"
+                  local cmd
+                  for cmd in awk df ps date; do
+                    command -v "$cmd" >/dev/null 2>&1 || die "required command not found: $cmd"
+                  done
+                }
+                
+                # ---- collectors ----
+                
+                # CPU busy % over SAMPLE_SECONDS, from the aggregate "cpu" line of /proc/stat.
+                cpu_usage() {
+                  local a b
+                  a=$(awk '/^cpu /{print $2+$3+$4+$5+$6+$7+$8+$9, $5+$6}' /proc/stat)
+                  sleep "$SAMPLE_SECONDS"
+                  b=$(awk '/^cpu /{print $2+$3+$4+$5+$6+$7+$8+$9, $5+$6}' /proc/stat)
+                  awk -v a="$a" -v b="$b" 'BEGIN{
+                    split(a, x, " "); split(b, y, " ");
+                    total = y[1] - x[1]; idle = y[2] - x[2];
+                    if (total <= 0) { print "0.0"; exit }
+                    printf "%.1f", (total - idle) * 100 / total }'
+                }
+                
+                # Memory used % = (MemTotal - MemAvailable) / MemTotal. Also prints MiB used/total.
+                mem_usage() {
+                  awk '/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2}
+                       END{ if (t == 0) { print "0.0 0 0"; exit }
+                            printf "%.1f %d %d\n", (t - a) * 100 / t, (t - a) / 1024, t / 1024 }' /proc/meminfo
+                }
+                
+                load_avg() { awk '{print $1, $2, $3}' /proc/loadavg; }
+                
+                cpu_count() { getconf _NPROCESSORS_ONLN 2>/dev/null || grep -c '^processor' /proc/cpuinfo; }
+                
+                # "mountpoint used_pct size_kb fs_type" for real filesystems only.
+                disk_usage() {
+                  df -P -T -k 2>/dev/null \
+                    | awk 'NR > 1 && $2 !~ /^(tmpfs|devtmpfs|overlay|squashfs|proc|sysfs|cgroup2?|nsfs|efivarfs|autofs|fuse\..*)$/ {
+                             gsub("%", "", $6); print $7, $6, $3, $2 }' \
+                    | sort -u -k1,1
+                }
+                
+                # "pid mem_pct rss_mib command" for the top 5 processes by memory.
+                top_processes() {
+                  ps -eo pid=,pmem=,rss=,comm= --sort=-pmem 2>/dev/null \
+                    | head -n 5 \
+                    | awk '{printf "%s %s %.1f %s\n", $1, $2, $3 / 1024, $4}'
+                }
+                
+                # ---- helpers ----
+                
+                json_escape() {
+                  local s=$1
+                  s=${s//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'\n'/\\n}; s=${s//$'\t'/\\t}; s=${s//$'\r'/}
+                  printf '%s' "$s"
+                }
+                
+                # Float compare: ge 81.5 80 -> true
+                ge() { awk -v a="$1" -v b="$2" 'BEGIN{ exit !(a >= b) }'; }
+                
+                STATUS=$EXIT_OK
+                MESSAGES=()
+                
+                check() {  # check <name> <value> <warn>
+                  local name=$1 value=$2 warn=$3
+                  if ge "$value" "$CRIT"; then
+                    MESSAGES+=("[CRITICAL] ${name} usage ${value}% >= critical threshold ${CRIT}%")
+                    STATUS=$EXIT_CRIT
+                  elif ge "$value" "$warn"; then
+                    MESSAGES+=("[WARNING] ${name} usage ${value}% >= threshold ${warn}%")
+                    (( STATUS < EXIT_WARN )) && STATUS=$EXIT_WARN
+                  fi
+                  return 0
+                }
+                
+                rotate_log() {
+                  [[ -f "$LOG_FILE" ]] || return 0
+                  local size
+                  size=$(wc -c < "$LOG_FILE")
+                  (( size > MAX_LOG_BYTES )) || return 0
+                  local i
+                  rm -f "${LOG_FILE}.${KEEP_LOGS}"
+                  for (( i = KEEP_LOGS - 1; i >= 1; i-- )); do
+                    [[ -f "${LOG_FILE}.${i}" ]] && mv -f "${LOG_FILE}.${i}" "${LOG_FILE}.$(( i + 1 ))"
+                  done
+                  mv -f "$LOG_FILE" "${LOG_FILE}.1"
+                }
+                
+                send_webhook() {
+                  [[ -n "$WEBHOOK_URL" && $STATUS -ne $EXIT_OK ]] || return 0
+                  command -v curl >/dev/null 2>&1 || { echo "[ERROR] curl not found, webhook skipped" >&2; return 0; }
+                  local text
+                  text="$(hostname): system_health $(status_name "$STATUS")"$'\n'"$(printf '%s\n' "${MESSAGES[@]}")"
+                  text=$(json_escape "$text")
+                  # "text" is read by Slack, "content" by Discord.
+                  curl -fsS -m 10 -X POST -H 'Content-Type: application/json' \
+                    -d "{\"text\":\"${text}\",\"content\":\"${text}\"}" "$WEBHOOK_URL" >/dev/null \
+                    || echo "[ERROR] webhook delivery failed" >&2
+                }
+                
+                status_name() {
+                  case "$1" in 0) echo OK ;; 1) echo WARNING ;; 2) echo CRITICAL ;; *) echo UNKNOWN ;; esac
+                }
+                
+                # ---- main ----
+                
+                main() {
+                  parse_args "$@"
+                  require_linux
+                
+                  local ts host cpu mem mem_used_mib mem_total_mib load1 load5 load15 ncpu
+                  ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+                  host=$(hostname 2>/dev/null || cat /proc/sys/kernel/hostname)
+                  cpu=$(cpu_usage)
+                  read -r mem mem_used_mib mem_total_mib < <(mem_usage)
+                  read -r load1 load5 load15 < <(load_avg)
+                  ncpu=$(cpu_count)
+                
+                  local -a disks procs
+                  mapfile -t disks < <(disk_usage)
+                  mapfile -t procs < <(top_processes)
+                
+                  check "CPU" "$cpu" "$CPU_WARN"
+                  check "Memory" "$mem" "$MEM_WARN"
+                  local line mount pct size fstype
+                  for line in "${disks[@]}"; do
+                    read -r mount pct size fstype <<< "$line"
+                    check "Disk ${mount}" "$pct" "$DISK_WARN"
+                  done
+                
+                  local entry
+                  if $JSON; then
+                    local disks_json="" procs_json="" msgs_json="" sep="" pid pmem rss cmd m
+                    for line in "${disks[@]}"; do
+                      read -r mount pct size fstype <<< "$line"
+                      disks_json+="${sep}{\"mount\":\"$(json_escape "$mount")\",\"fstype\":\"${fstype}\",\"used_pct\":${pct},\"size_kb\":${size}}"; sep=","
+                    done
+                    sep=""
+                    for line in "${procs[@]}"; do
+                      read -r pid pmem rss cmd <<< "$line"
+                      procs_json+="${sep}{\"pid\":${pid},\"mem_pct\":${pmem},\"rss_mib\":${rss},\"command\":\"$(json_escape "$cmd")\"}"; sep=","
+                    done
+                    sep=""
+                    for m in "${MESSAGES[@]+"${MESSAGES[@]}"}"; do
+                      msgs_json+="${sep}\"$(json_escape "$m")\""; sep=","
+                    done
+                    entry="{\"timestamp\":\"${ts}\",\"host\":\"$(json_escape "$host")\",\"status\":\"$(status_name "$STATUS")\",\"exit_code\":${STATUS},"
+                    entry+="\"cpu\":{\"used_pct\":${cpu},\"cores\":${ncpu}},"
+                    entry+="\"memory\":{\"used_pct\":${mem},\"used_mib\":${mem_used_mib},\"total_mib\":${mem_total_mib}},"
+                    entry+="\"load\":{\"1m\":${load1},\"5m\":${load5},\"15m\":${load15}},"
+                    entry+="\"disks\":[${disks_json}],\"top_processes\":[${procs_json}],"
+                    entry+="\"thresholds\":{\"cpu\":${CPU_WARN},\"mem\":${MEM_WARN},\"disk\":${DISK_WARN},\"crit\":${CRIT}},"
+                    entry+="\"messages\":[${msgs_json}]}"
+                  else
+                    entry=$(
+                      echo "===== ${ts} ${host} status=$(status_name "$STATUS") ====="
+                      printf 'CPU:    %s%% (%s cores)\n' "$cpu" "$ncpu"
+                      printf 'Memory: %s%% (%s / %s MiB)\n' "$mem" "$mem_used_mib" "$mem_total_mib"
+                      printf 'Load:   %s %s %s (1m 5m 15m)\n' "$load1" "$load5" "$load15"
+                      echo "Disks:"
+                      for line in "${disks[@]}"; do
+                        read -r mount pct size fstype <<< "$line"
+                        printf '  %-30s %3s%% %s\n' "$mount" "$pct" "$fstype"
+                      done
+                      echo "Top 5 processes by memory (pid mem% rss_mib command):"
+                      for line in "${procs[@]}"; do printf '  %s\n' "$line"; done
+                      for line in "${MESSAGES[@]+"${MESSAGES[@]}"}"; do echo "$line"; done
+                    )
+                  fi
+                
+                  local log_dir
+                  log_dir=$(dirname "$LOG_FILE")
+                  mkdir -p "$log_dir" || die "cannot create log directory $log_dir"
+                  # Serialise concurrent runs (cron overlap) on the log file when flock exists.
+                  if command -v flock >/dev/null 2>&1; then
+                    exec 9>>"${LOG_FILE}.lock"
+                    flock -w 10 9 || die "could not lock ${LOG_FILE}.lock"
+                  fi
+                  rotate_log
+                  printf '%s\n' "$entry" >> "$LOG_FILE" || die "cannot write to $LOG_FILE"
+                
+                  if ! $QUIET; then
+                    printf '%s\n' "$entry"
+                  elif (( ${#MESSAGES[@]} > 0 )); then
+                    printf '%s\n' "${MESSAGES[@]}"
+                  fi
+                  send_webhook
+                  return "$STATUS"
+                }
+                
+                main "$@"
+                
+                HEALTH_EOF
+                chmod 0755 /usr/local/bin/system_health.sh
+                cat > /etc/systemd/system/system-health.service <<'UNIT_EOF'
+                [Unit]
+                Description=Host health check (CPU, memory, disk, load)
+                Documentation=https://github.com/sajedul5/devops-assessment-task#step-6--linux-automation-script
+                After=network-online.target
+                
+                [Service]
+                Type=oneshot
+                # Exit codes 1 (warning) and 2 (critical) are expected results, not unit failures.
+                SuccessExitStatus=1 2
+                EnvironmentFile=-/etc/default/system-health
+                ExecStart=/usr/local/bin/system_health.sh --quiet --log-file /var/log/system_health/health_log.txt
+                # Hardening: read-only system, only the log directory is writable.
+                DynamicUser=yes
+                LogsDirectory=system_health
+                ProtectSystem=strict
+                ProtectHome=read-only
+                PrivateTmp=yes
+                NoNewPrivileges=yes
+                ProtectKernelTunables=yes
+                ProtectControlGroups=yes
+                RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+                Nice=10
+                
+                UNIT_EOF
+                cat > /etc/systemd/system/system-health.timer <<'UNIT_EOF'
+                [Unit]
+                Description=Run system_health.sh every 5 minutes
+                
+                [Timer]
+                OnBootSec=2min
+                OnUnitActiveSec=5min
+                AccuracySec=30s
+                Persistent=true
+                
+                [Install]
+                WantedBy=timers.target
+                
+                UNIT_EOF
+                systemctl daemon-reload
+                systemctl enable --now system-health.timer
+                
+                # First deploy. If the image is not published yet, CI's next deploy fixes it.
+                /usr/local/bin/deploy-app.sh "ghcr.io/sajedul5/devops-assessment-task:1.0.0" || echo "initial deploy failed; waiting for CI"
+            EOT
+          + content_type = "text/x-shellscript"
+        }
+    }
+
+  # aws_cloudwatch_log_group.app will be created
+  + resource "aws_cloudwatch_log_group" "app" {
+      + arn                         = (known after apply)
+      + deletion_protection_enabled = (known after apply)
+      + id                          = (known after apply)
+      + log_group_class             = (known after apply)
+      + name                        = "/devops-task/staging/app"
+      + name_prefix                 = (known after apply)
+      + region                      = "ap-southeast-1"
+      + retention_in_days           = 7
+      + skip_destroy                = false
+      + tags_all                    = {
+          + "Environment" = "staging"
+          + "ManagedBy"   = "terraform"
+          + "Project"     = "devops-task"
+        }
+    }
+
+  # aws_iam_instance_profile.instance will be created
+  + resource "aws_iam_instance_profile" "instance" {
+      + arn         = (known after apply)
+      + create_date = (known after apply)
+      + id          = (known after apply)
+      + name        = "devops-task-staging-instance"
+      + name_prefix = (known after apply)
+      + path        = "/"
+      + role        = "devops-task-staging-instance"
+      + tags_all    = {
+          + "Environment" = "staging"
+          + "ManagedBy"   = "terraform"
+          + "Project"     = "devops-task"
+        }
+      + unique_id   = (known after apply)
+    }
+
+  # aws_iam_role.github_deploy will be created
+  + resource "aws_iam_role" "github_deploy" {
+      + arn                   = (known after apply)
+      + assume_role_policy    = jsonencode(
+            {
+              + Statement = [
+                  + {
+                      + Action    = "sts:AssumeRoleWithWebIdentity"
+                      + Condition = {
+                          + StringEquals = {
+                              + "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
+                              + "token.actions.githubusercontent.com:sub" = "repo:sajedul5/devops-assessment-task:environment:staging"
+                            }
+                        }
+                      + Effect    = "Allow"
+                      + Principal = {
+                          + Federated = "arn:aws:iam::919246573418:oidc-provider/token.actions.githubusercontent.com"
+                        }
+                    },
+                ]
+              + Version   = "2012-10-17"
+            }
+        )
+      + create_date           = (known after apply)
+      + force_detach_policies = false
+      + id                    = (known after apply)
+      + managed_policy_arns   = (known after apply)
+      + max_session_duration  = 3600
+      + name                  = "devops-task-staging-github-deploy"
+      + name_prefix           = (known after apply)
+      + path                  = "/"
+      + tags_all              = {
+          + "Environment" = "staging"
+          + "ManagedBy"   = "terraform"
+          + "Project"     = "devops-task"
+        }
+      + unique_id             = (known after apply)
+
+      + inline_policy (known after apply)
+    }
+
+  # aws_iam_role.instance will be created
+  + resource "aws_iam_role" "instance" {
+      + arn                   = (known after apply)
+      + assume_role_policy    = jsonencode(
+            {
+              + Statement = [
+                  + {
+                      + Action    = "sts:AssumeRole"
+                      + Effect    = "Allow"
+                      + Principal = {
+                          + Service = "ec2.amazonaws.com"
+                        }
+                    },
+                ]
+              + Version   = "2012-10-17"
+            }
+        )
+      + create_date           = (known after apply)
+      + force_detach_policies = false
+      + id                    = (known after apply)
+      + managed_policy_arns   = (known after apply)
+      + max_session_duration  = 3600
+      + name                  = "devops-task-staging-instance"
+      + name_prefix           = (known after apply)
+      + path                  = "/"
+      + tags_all              = {
+          + "Environment" = "staging"
+          + "ManagedBy"   = "terraform"
+          + "Project"     = "devops-task"
+        }
+      + unique_id             = (known after apply)
+
+      + inline_policy (known after apply)
+    }
+
+  # aws_iam_role_policy.github_deploy will be created
+  + resource "aws_iam_role_policy" "github_deploy" {
+      + id          = (known after apply)
+      + name        = "deploy-via-ssm"
+      + name_prefix = (known after apply)
+      + policy      = (known after apply)
+      + role        = (known after apply)
+    }
+
+  # aws_iam_role_policy.logs will be created
+  + resource "aws_iam_role_policy" "logs" {
+      + id          = (known after apply)
+      + name        = "write-app-logs"
+      + name_prefix = (known after apply)
+      + policy      = (known after apply)
+      + role        = (known after apply)
+    }
+
+  # aws_iam_role_policy_attachment.ssm_core will be created
+  + resource "aws_iam_role_policy_attachment" "ssm_core" {
+      + id         = (known after apply)
+      + policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+      + role       = "devops-task-staging-instance"
+    }
+
+  # aws_instance.app will be created
+  + resource "aws_instance" "app" {
+      + ami                                  = (sensitive value)
+      + arn                                  = (known after apply)
+      + associate_public_ip_address          = (known after apply)
+      + availability_zone                    = (known after apply)
+      + disable_api_stop                     = (known after apply)
+      + disable_api_termination              = (known after apply)
+      + ebs_optimized                        = (known after apply)
+      + enable_primary_ipv6                  = (known after apply)
+      + force_destroy                        = false
+      + get_password_data                    = false
+      + host_id                              = (known after apply)
+      + host_resource_group_arn              = (known after apply)
+      + iam_instance_profile                 = "devops-task-staging-instance"
+      + id                                   = (known after apply)
+      + instance_initiated_shutdown_behavior = (known after apply)
+      + instance_lifecycle                   = (known after apply)
+      + instance_state                       = (known after apply)
+      + instance_type                        = "t3.micro"
+      + ipv6_address_count                   = (known after apply)
+      + ipv6_addresses                       = (known after apply)
+      + key_name                             = (known after apply)
+      + monitoring                           = (known after apply)
+      + outpost_arn                          = (known after apply)
+      + password_data                        = (known after apply)
+      + placement_group                      = (known after apply)
+      + placement_group_id                   = (known after apply)
+      + placement_partition_number           = (known after apply)
+      + primary_network_interface_id         = (known after apply)
+      + private_dns                          = (known after apply)
+      + private_ip                           = (known after apply)
+      + public_dns                           = (known after apply)
+      + public_ip                            = (known after apply)
+      + region                               = "ap-southeast-1"
+      + secondary_private_ips                = (known after apply)
+      + security_groups                      = (known after apply)
+      + source_dest_check                    = true
+      + spot_instance_request_id             = (known after apply)
+      + subnet_id                            = "subnet-04e18ba75dcf1d3a2"
+      + tags                                 = {
+          + "Name" = "devops-task-staging"
+        }
+      + tags_all                             = {
+          + "Environment" = "staging"
+          + "ManagedBy"   = "terraform"
+          + "Name"        = "devops-task-staging"
+          + "Project"     = "devops-task"
+        }
+      + tenancy                              = (known after apply)
+      + user_data_base64                     = (known after apply)
+      + user_data_replace_on_change          = false
+      + vpc_security_group_ids               = (known after apply)
+
+      + capacity_reservation_specification (known after apply)
+
+      + cpu_options (known after apply)
+
+      + ebs_block_device (known after apply)
+
+      + enclave_options (known after apply)
+
+      + ephemeral_block_device (known after apply)
+
+      + instance_market_options (known after apply)
+
+      + maintenance_options (known after apply)
+
+      + metadata_options {
+          + http_endpoint               = "enabled"
+          + http_protocol_ipv6          = "disabled"
+          + http_put_response_hop_limit = 1
+          + http_tokens                 = "required"
+          + instance_metadata_tags      = (known after apply)
+        }
+
+      + network_interface (known after apply)
+
+      + primary_network_interface (known after apply)
+
+      + private_dns_name_options (known after apply)
+
+      + root_block_device {
+          + delete_on_termination = true
+          + device_name           = (known after apply)
+          + encrypted             = true
+          + iops                  = (known after apply)
+          + kms_key_id            = (known after apply)
+          + tags_all              = (known after apply)
+          + throughput            = (known after apply)
+          + volume_id             = (known after apply)
+          + volume_size           = 16
+          + volume_type           = "gp3"
+        }
+
+      + secondary_network_interface (known after apply)
+    }
+
+  # aws_security_group.app will be created
+  + resource "aws_security_group" "app" {
+      + arn                    = (known after apply)
+      + description            = "devops-task-staging: HTTP in, HTTPS out"
+      + egress                 = (known after apply)
+      + id                     = (known after apply)
+      + ingress                = (known after apply)
+      + name                   = "devops-task-staging-app"
+      + name_prefix            = (known after apply)
+      + owner_id               = (known after apply)
+      + region                 = "ap-southeast-1"
+      + revoke_rules_on_delete = false
+      + tags_all               = {
+          + "Environment" = "staging"
+          + "ManagedBy"   = "terraform"
+          + "Project"     = "devops-task"
+        }
+      + vpc_id                 = "vpc-0071c22762512532c"
+    }
+
+  # aws_vpc_security_group_egress_rule.https will be created
+  + resource "aws_vpc_security_group_egress_rule" "https" {
+      + arn                    = (known after apply)
+      + cidr_ipv4              = "0.0.0.0/0"
+      + description            = "HTTPS out (registry, packages, AWS APIs)"
+      + from_port              = 443
+      + id                     = (known after apply)
+      + ip_protocol            = "tcp"
+      + region                 = "ap-southeast-1"
+      + security_group_id      = (known after apply)
+      + security_group_rule_id = (known after apply)
+      + tags_all               = {
+          + "Environment" = "staging"
+          + "ManagedBy"   = "terraform"
+          + "Project"     = "devops-task"
+        }
+      + to_port                = 443
+    }
+
+  # aws_vpc_security_group_ingress_rule.http["0.0.0.0/0"] will be created
+  + resource "aws_vpc_security_group_ingress_rule" "http" {
+      + arn                    = (known after apply)
+      + cidr_ipv4              = "0.0.0.0/0"
+      + description            = "HTTP to app"
+      + from_port              = 80
+      + id                     = (known after apply)
+      + ip_protocol            = "tcp"
+      + region                 = "ap-southeast-1"
+      + security_group_id      = (known after apply)
+      + security_group_rule_id = (known after apply)
+      + tags_all               = {
+          + "Environment" = "staging"
+          + "ManagedBy"   = "terraform"
+          + "Project"     = "devops-task"
+        }
+      + to_port                = 80
+    }
+
+Plan: 11 to add, 0 to change, 0 to destroy.
+
+Changes to Outputs:
+  + app_url                = (known after apply)
+  + github_deploy_role_arn = (known after apply)
+  + instance_id            = (known after apply)
+  + log_group              = "/devops-task/staging/app"
+
+─────────────────────────────────────────────────────────────────────────────
+
+Saved the plan to: staging.tfplan
+
+To perform exactly these actions, run the following command to apply:
+    terraform apply "staging.tfplan"

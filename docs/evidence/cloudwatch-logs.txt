@@ -1,0 +1,22 @@
+$ aws logs tail /devops-task/staging/app --since 20m --format short   (client_ip masked)
+2026-12-04T06:07:11 {"ts":"2026-12-04T06:07:11.871+00:00","level":"info","logger":"app","msg":"shutdown complete"}
+2026-12-04T06:08:15 {"ts":"2026-12-04T06:08:15.227+00:00","level":"info","logger":"app","msg":"starting","env":"staging","version":"1.0.0"}
+2026-12-04T06:08:23 {"ts":"2026-12-04T06:08:23.552+00:00","level":"info","logger":"app","msg":"shutdown complete"}
+2026-12-04T06:09:26 {"ts":"2026-12-04T06:09:26.873+00:00","level":"info","logger":"app","msg":"starting","env":"staging","version":"1.0.0"}
+2026-12-04T06:11:06 {"ts":"2026-12-04T06:11:06.162+00:00","level":"info","logger":"app","msg":"request","method":"GET","path":"/","status":200,"duration_ms":0.46,"client_ip":"x.x.x.x"}
+2026-12-04T06:12:37 {"ts":"2026-12-04T06:12:37.580+00:00","level":"info","logger":"app","msg":"shutdown complete"}
+2026-12-04T06:12:40 {"ts":"2026-12-04T06:12:40.248+00:00","level":"info","logger":"app","msg":"starting","env":"staging","version":"1.0.0"}
+2026-12-04T06:12:45 {"ts":"2026-12-04T06:12:45.755+00:00","level":"info","logger":"app","msg":"request","method":"GET","path":"/","status":200,"duration_ms":0.46,"client_ip":"x.x.x.x"}
+2026-12-04T06:13:28 {"ts":"2026-12-04T06:13:28.129+00:00","level":"info","logger":"app","msg":"shutdown complete"}
+2026-12-04T06:14:31 {"ts":"2026-12-04T06:14:31.478+00:00","level":"info","logger":"app","msg":"starting","env":"staging","version":"1.0.0"}
+2026-12-04T06:14:31 {"ts":"2026-12-04T06:14:31.668+00:00","level":"info","logger":"app","msg":"request","method":"GET","path":"/","status":200,"duration_ms":0.57,"client_ip":"x.x.x.x"}
+2026-12-04T06:14:37 {"ts":"2026-12-04T06:14:37.529+00:00","level":"info","logger":"app","msg":"request","method":"GET","path":"/","status":200,"duration_ms":0.35,"client_ip":"x.x.x.x"}
+
+$ aws logs describe-log-groups --log-group-name-prefix /devops-task
+-----------------------------------------------
+|              DescribeLogGroups              |
++---------------------------+-----------------+
+|           name            |  retentionDays  |
++---------------------------+-----------------+
+|  /devops-task/staging/app |  7              |
++---------------------------+-----------------+

@@ -1,0 +1,35 @@
+SSM command 1dfa2afc-848e-4d1f-ba35-8786b0e2bcd3 sent to i-0adbfc4799d59d70f: set -x; deploy-app.sh --status; docker ps --format "{{.Names}} {{.Image}} {{.Status}} {{.Ports}}"; docker inspect app --format "user={{.Config.User}} ro={{.HostConfig.ReadonlyRootfs}} log={{.HostConfig.LogConfig.Type}} mem={{.HostConfig.Memory}}"; systemctl list-timers system-health.timer --no-pager; systemctl start system-health.service; tail -n 14 /var/log/system_health/health_log.txt; tail -n 3 /var/log/cloud-init-output.log
+current:  ghcr.io/sajedul5/devops-assessment-task:1.0.0
+previous: 
+app ghcr.io/sajedul5/devops-assessment-task:1.0.0 Up 15 seconds (health: starting) 0.0.0.0:80->8080/tcp, :::80->8080/tcp
+user=65532:65532 ro=true log=awslogs mem=268435456
+NEXT                        LEFT     LAST PASSED UNIT                ACTIVATES
+Fri 2026-12-04 05:59:35 UTC 22s left -    -      system-health.timer system-health.service
+
+1 timers listed.
+Pass --all to see loaded but inactive timers, too.
+===== 2026-12-04T05:59:12Z ip-172-31-8-162.ap-southeast-1.compute.internal status=OK =====
+CPU:    11.7% (2 cores)
+Memory: 52.2% (476 / 913 MiB)
+Load:   0.99 0.34 0.12 (1m 5m 15m)
+Disks:
+  /                               13% xfs
+  /boot/efi                       13% vfat
+Top 5 processes by memory (pid mem% rss_mib command):
+  6839 11.8 107.8 dockerd
+  21260 5.7 52.1 python3
+  5672 4.9 45.5 containerd
+  28148 2.5 22.9 ssm-document-wo
+  1972 2.1 19.7 ssm-agent-worke
+[deploy] 05:59:01 health check passed after 3 attempt(s)
+[deploy] 05:59:01 SUCCESS: ghcr.io/sajedul5/devops-assessment-task:1.0.0 is live
+Cloud-init v. 22.2.2 finished at Fri, 04 Dec 2026 05:59:01 +0000. Datasource DataSourceEc2.  Up 86.69 seconds
+	++ deploy-app.sh --status
+++ docker ps --format '{{.Names}} {{.Image}} {{.Status}} {{.Ports}}'
+++ docker inspect app --format 'user={{.Config.User}} ro={{.HostConfig.ReadonlyRootfs}} log={{.HostConfig.LogConfig.Type}} mem={{.HostConfig.Memory}}'
+++ systemctl list-timers system-health.timer --no-pager
+++ systemctl start system-health.service
+++ tail -n 14 /var/log/system_health/health_log.txt
+++ tail -n 3 /var/log/cloud-init-output.log
+
+SSM status: Success
