@@ -1,0 +1,3 @@
+# Accepted vulnerabilities. Every entry needs: CVE id, reason, owner, expiry.
+# Example:
+# CVE-2099-0000  # not reachable: we never parse XML. owner: @platform  expires: 2027-01-31

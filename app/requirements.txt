@@ -1,0 +1,5 @@
+# Runtime dependencies (pinned). uvicorn without [standard] keeps the image
+# pure-Python apart from pydantic-core.
+fastapi==0.165.1
+uvicorn==0.55.0
+prometheus-client==0.26.0
