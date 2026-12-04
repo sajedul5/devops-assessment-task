@@ -1,0 +1,129 @@
+# Quality and security gates. Runs on every pull request and is reused by the
+# release workflow on main, so main gets exactly the same checks.
+name: CI
+
+on:
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  app:
+    name: Lint, test & coverage
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: app/requirements-dev.txt
+      - run: pip install -r requirements-dev.txt
+      - name: Lint (ruff)
+        run: |
+          ruff check --output-format=github .
+          ruff format --check .
+      - name: Unit tests + coverage (fails under 85%)
+        run: pytest --junitxml=junit.xml
+      - name: Coverage summary
+        if: always()
+        run: |
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import xml.etree.ElementTree as ET
+          r = ET.parse("coverage.xml").getroot()
+          print(f"### Test coverage: {float(r.get('line-rate')) * 100:.1f}%\n")
+          print("| File | Coverage |\n|---|---|")
+          for c in r.iter("class"):
+              print(f"| {c.get('filename')} | {float(c.get('line-rate')) * 100:.0f}% |")
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: coverage-report
+          path: |
+            app/coverage.xml
+            app/junit.xml
+
+  lint-infra:
+    name: Dockerfile, shell, Terraform, K8s & Prometheus lint
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: hadolint
+        uses: hadolint/hadolint-action@06be81baf89a55ffd0e24b8f04a4185738dd3387 # v3.5.0
+        with:
+          dockerfile: app/Dockerfile
+          failure-threshold: warning
+      - name: shellcheck
+        run: |
+          shellcheck --version
+          git ls-files '*.sh' | xargs -r shellcheck --severity=style
+      # The hashFiles() guards let this workflow run before every part exists.
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        if: hashFiles('terraform/*.tf') != ''
+        with:
+          terraform_version: 1.15.8
+      - name: terraform fmt + validate
+        if: hashFiles('terraform/*.tf') != ''
+        run: |
+          terraform -chdir=terraform fmt -check -recursive
+          terraform -chdir=terraform init -backend=false -input=false
+          terraform -chdir=terraform validate
+          terraform -chdir=terraform/bootstrap init -backend=false -input=false
+          terraform -chdir=terraform/bootstrap validate
+      - name: Kubernetes manifests (kubeconform)
+        if: hashFiles('k8s/kustomization.yaml') != ''
+        run: |
+          kubectl kustomize k8s \
+            | docker run --rm -i ghcr.io/yannh/kubeconform:v0.8.0@sha256:faffaf43f95aa6425306e1ab8d6fcad72acb9049158f38e574c085ea1ec0f64e \
+                -strict -summary -kubernetes-version 1.33.0 -
+      - name: Prometheus config + alert rules (promtool)
+        if: hashFiles('monitoring/prometheus/prometheus.yml') != ''
+        run: |
+          docker run --rm -v "$PWD/monitoring/prometheus:/etc/prometheus:ro" \
+            --entrypoint promtool prom/prometheus:v3.16.0 check config /etc/prometheus/prometheus.yml
+      - name: docker compose config
+        run: GRAFANA_ADMIN_PASSWORD=ci docker compose --profile monitoring config --quiet
+
+  image-scan:
+    name: Build & scan image (fail on CRITICAL)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build (amd64, loaded locally for scanning)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: app
+          load: true
+          tags: devops-task:ci
+          build-args: APP_VERSION=ci-${{ github.sha }}
+          cache-from: type=gha,scope=ci
+          cache-to: type=gha,scope=ci,mode=max
+      - name: Smoke test the image
+        run: |
+          docker run -d --name smoke -p 8080:8080 devops-task:ci
+          for _ in $(seq 1 20); do curl -fsS localhost:8080/health && break; sleep 1; done
+          [[ "$(curl -fsS localhost:8080/)" == *"Hello from DevOps Task!"* ]]
+          docker stop smoke
+      # Trivy runs from its pinned container image rather than a third-party action
+      # (smaller supply-chain surface for the job that is the security gate).
+      - name: Trivy - report HIGH and CRITICAL
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD:/src:ro" \
+            aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb \
+            image --quiet --severity HIGH,CRITICAL --ignorefile /src/.trivyignore devops-task:ci
+      - name: Trivy - gate (fail on CRITICAL)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD:/src:ro" \
+            aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb \
+            image --quiet --severity CRITICAL --exit-code 1 --ignorefile /src/.trivyignore devops-task:ci
