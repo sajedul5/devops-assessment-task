@@ -104,6 +104,18 @@ deploy() {
   return 1
 }
 
+# One deploy at a time per host. CI runs are already serialised by a GitHub
+# concurrency group, but a manual SSM/Session Manager run is not. Without this
+# lock, a second deploy's "docker rm -f app-previous" can delete the first
+# deploy's rollback target.
+if [[ "${1:-}" != "--status" ]]; then
+  exec 9>"${STATE_DIR}/deploy.lock"
+  if ! flock -w 300 9; then
+    log "ABORT: another deploy is still running after 300s"
+    exit 2
+  fi
+fi
+
 case "${1:-}" in
   --rollback)
     prev=$(previous_image)
