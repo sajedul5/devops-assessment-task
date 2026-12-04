@@ -193,7 +193,7 @@ No long-lived secrets are needed. GHCR uses the built-in `GITHUB_TOKEN`, and AWS
 | | `APP_URL` | `terraform output -raw app_url` |
 | Environment `production` → Protection rules | Required reviewers | at least one person must approve before production deploys |
 
-The IAM role trusts only `repo:sajedul5/devops-assessment-task:environment:<env>`. A workflow on another branch, or in a fork, cannot assume it.
+The IAM role trusts only the OIDC subject `repo:sajedul5@54474180/devops-assessment-task@1483066044:environment:<env>`. This is GitHub's *immutable* subject format, which pins the numeric owner and repo IDs. A fork, a job outside the environment, or a deleted-and-recreated repo with the same name cannot assume it.
 
 Evidence of runs: see [`docs/evidence/`](docs/evidence) and the repository's **Actions** tab.
 

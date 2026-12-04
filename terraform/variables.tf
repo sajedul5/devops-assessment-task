@@ -52,8 +52,13 @@ variable "log_retention_days" {
   default     = 14
 }
 
-variable "github_repository" {
-  description = "owner/repo allowed to assume the deploy role through GitHub OIDC."
+variable "github_oidc_subject_prefix" {
+  description = <<-EOT
+    Repo part of the GitHub OIDC "sub" claim. GitHub's immutable format pins the
+    numeric owner/repo IDs (owner@id/repo@id), so a deleted-and-recreated repo
+    with the same name cannot assume the role. Read it with:
+    gh api repos/OWNER/REPO/actions/oidc/customization/sub --jq .sub_claim_prefix
+  EOT
   type        = string
-  default     = "sajedul5/devops-assessment-task"
+  default     = "repo:sajedul5@54474180/devops-assessment-task@1483066044"
 }
