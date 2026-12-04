@@ -1,0 +1,6 @@
+# Only src/ and requirements.txt are needed in the build context.
+**
+!src/
+!requirements.txt
+**/__pycache__
+**/*.pyc
